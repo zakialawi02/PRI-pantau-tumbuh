@@ -100,6 +100,7 @@ class ProcessImageryJob implements ShouldQueue
                 'IMAGERY_OUTPUT_PATH' => $outputPath,
                 'IMAGERY_MODEL_PATH' => $modelPath,
                 'IMAGERY_SCALER_PATH' => $scalerPath,
+                'IMAGERY_SOURCE_TYPE' => $imagery->source_type,
                 'IMAGERY_ID' => (string) $imagery->id,
             ];
 

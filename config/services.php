@@ -58,6 +58,8 @@ return [
     'copernicus' => [
         'client_id' => env('COPERNICUS_CLIENT_ID'),
         'client_secret' => env('COPERNICUS_CLIENT_SECRET'),
+        'username' => env('COPERNICUS_USERNAME'),
+        'password' => env('COPERNICUS_PASSWORD'),
         'token_endpoint' => env('COPERNICUS_TOKEN_ENDPOINT', 'https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token'),
         'token_cache_seconds' => env('COPERNICUS_TOKEN_CACHE_SECONDS', 3300),
     ],

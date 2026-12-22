@@ -40,6 +40,7 @@ import rasterio
 from rasterio.enums import Resampling
 from rasterio.crs import CRS
 from rasterio.vrt import WarpedVRT
+from sentinel_radiometry import read_safe_calibration
 
 # Urutan band standar Sentinel-2
 ORDERED_BANDS: List[str] = [
@@ -483,6 +484,7 @@ def prepare_output_profile(ref_band_path: Path, band_count: int, output_crs: CRS
         profile.update(
             count=band_count,
             dtype=np.uint16,
+            nodata=0,
             transform=ref.transform,
             crs=output_crs,
             width=ref.width,
@@ -498,6 +500,8 @@ def write_multispectral(
     profile: dict,
     band_map: Dict[str, Path],
     resampling: Resampling,
+    quantification: float,
+    offsets: Dict[str, float],
 ) -> None:
     """Tulis seluruh band ke dalam GeoTIFF multiband."""
 
@@ -518,6 +522,8 @@ def write_multispectral(
                     width=profile["width"],
                     height=profile["height"],
                     resampling=resampling,
+                    src_nodata=0,
+                    nodata=0,
                     warp_mem_limit = 256*1024*1024
                 ) as vrt:
                     for _, window in dst.block_windows(out_index):
@@ -531,8 +537,12 @@ def write_multispectral(
             #release memory
             gc.collect()
 
+        written_bands = [band for band in ORDERED_BANDS if band in band_map]
+        dst.scales = tuple(1.0 / quantification for band in written_bands)
+        dst.offsets = tuple(offsets[band] / quantification for band in written_bands)
         dst.update_tags(
-            BAND_ORDER=",".join([band for band in ORDERED_BANDS if band in band_map]),
+            BAND_ORDER=",".join(written_bands),
+            RADIOMETRY="SENTINEL_DN",
             NOTE="Produk Sentinel-2 multiband 10 m",
         )
     print(f"[INFO]|[FINISH] Penulisan selesai: {output_path}")
@@ -544,16 +554,18 @@ def main() -> int:
     try:
         config = build_config(load_env_overrides())
         safe_dir, temp_dir = ensure_safe_dir(config.source)
-        detect_product_level(safe_dir)
+        level = detect_product_level(safe_dir)
+        quantification, offsets = read_safe_calibration(safe_dir, level)
         band_map = collect_band_files(safe_dir)
-        if not band_map:
-            raise RuntimeError("Tidak menemukan band apapun di dalam produk.")
+        missing_bands = [band for band in ORDERED_BANDS if band not in band_map]
+        if missing_bands:
+            raise RuntimeError(f"Band Sentinel-2 tidak lengkap: {', '.join(missing_bands)}")
         ref_band = select_reference_band(band_map)
         output_crs = determine_output_crs(band_map, safe_dir)
         profile = prepare_output_profile(ref_band, len(band_map), output_crs)
 
         print(f"[INFO]  Menulis COG multispektral ke: {config.output}")
-        write_multispectral(config.output, profile, band_map, config.resampling)
+        write_multispectral(config.output, profile, band_map, config.resampling, quantification, offsets)
 
         print("[INFO] Membersihkan sumber sementara...")
         if temp_dir is not None:

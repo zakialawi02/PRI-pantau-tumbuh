@@ -8,8 +8,10 @@ use App\Models\ImageryData;
 use Illuminate\Support\Str;
 use Illuminate\Http\Request;
 use App\Jobs\ProcessImageryJob;
+use App\Jobs\DeleteImageryJob;
 use App\Services\CreditService;
 use App\Services\GeoServerService;
+use App\Services\ImageryCleanupService;
 use Illuminate\Support\Facades\DB;
 use App\Jobs\MergeImageryChunksJob;
 use Illuminate\Support\Facades\Log;
@@ -138,8 +140,10 @@ class ImageryDataController extends Controller
                     'processed_at',
                     'geoserver_store_name',
                     'geoserver_layer_name',
+                    'geoserver_bounds',
                     'processed_geoserver_store_name',
                     'processed_geoserver_layer_name',
+                    'processed_geoserver_bounds',
                     'chunk_id',
                     'chunk_total',
                     'upload_status',
@@ -206,12 +210,24 @@ class ImageryDataController extends Controller
                         }
                     }
 
+                    $styleInfo = null;
+                    try {
+                        $styleInfo = $geoServerService->getProcessedStyle($upload->processed_geoserver_layer_name);
+                    } catch (\Throwable $exception) {
+                        Log::debug('ImageryDataController: Unable to resolve prediction symbology.', [
+                            'imagery_id' => $upload->id,
+                            'error' => $exception->getMessage(),
+                        ]);
+                    }
+
                     $processedLayer = [
                         'store' => $upload->processed_geoserver_store_name,
                         'layer' => $workspace ? $workspace . ':' . $upload->processed_geoserver_layer_name : $upload->processed_geoserver_layer_name,
                         'name' => $upload->processed_geoserver_layer_name,
                         'wms_url' => $wmsUrl,
                         'bounds' => $processedBounds,
+                        'style' => $styleInfo['name'] ?? null,
+                        'legend' => $styleInfo['legend'] ?? [],
                     ];
                 }
 
@@ -876,34 +892,57 @@ class ImageryDataController extends Controller
     public function destroy(ImageryData $imagery)
     {
         try {
-            if ($imagery->geoserver_layer_name || $imagery->geoserver_store_name) {
-                $this->geoServerService->removeImageryPublication(
-                    $imagery->geoserver_layer_name,
-                    $imagery->geoserver_store_name
-                );
+            $user = Auth::user();
+            if ($imagery->user_id !== $user->id && !in_array($user->role, ['superadmin', 'admin'], true)) {
+                return response()->json(['success' => false, 'message' => 'You cannot delete this imagery.'], 403);
             }
 
-            if ($imagery->processed_geoserver_layer_name || $imagery->processed_geoserver_store_name) {
-                $this->geoServerService->removeImageryPublication(
-                    $imagery->processed_geoserver_layer_name,
-                    $imagery->processed_geoserver_store_name
-                );
+            // Do not remove files while an active upload or processing job is writing them.
+            if (in_array($imagery->upload_status, ['uploading', 'merging'], true) ||
+                ($imagery->upload_status === 'done' && in_array($imagery->processing_status, ['waiting', 'processing'], true))) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Imagery is still being uploaded or processed. Please wait for it to finish.',
+                ], 409);
             }
 
-            // Delete the original physical file from storage
-            $sourcePath = $this->resolveImageryAbsolutePath($imagery->path);
-            if ($sourcePath && File::exists($sourcePath)) {
-                File::delete($sourcePath);
-            }
+            $remaining = app(ImageryCleanupService::class)->cleanup($imagery, true);
 
-            // Delete processed imagery files if they exist
-            $processedPath = $this->resolveImageryAbsolutePath($imagery->processed_path);
-            if ($processedPath && File::exists($processedPath)) {
-                File::delete($processedPath);
+            if ($remaining) {
+                if (config('queue.default') === 'sync') {
+                    throw new \RuntimeException('Files are still in use and no asynchronous cleanup queue is configured.');
+                }
+
+                DB::transaction(function () use ($imagery) {
+                    $pending = ImageryData::withTrashed()->lockForUpdate()->find($imagery->id);
+                    if (!$pending || $pending->trashed()) {
+                        return;
+                    }
+
+                    if (!$pending->delete()) {
+                        throw new \RuntimeException('Unable to mark imagery for deletion.');
+                    }
+
+                    DeleteImageryJob::dispatch($pending->id)->onQueue('processing')
+                        ->delay(now()->addSeconds(10))->beforeCommit();
+                });
+
+                Log::info('Imagery removal scheduled for locked files.', [
+                    'imagery_id' => $imagery->id,
+                    'files' => $remaining,
+                ]);
+
+                return response()->json([
+                    'success' => true,
+                    'message' => 'Imagery removed from your list. Locked files will be deleted automatically in the background.',
+                    'cleanup_pending' => true,
+                ], 202);
             }
 
             // Delete the database record
-            $imagery->delete();
+            if (!$imagery->forceDelete()) {
+                throw new \RuntimeException('Unable to delete imagery record.');
+            }
 
             return response()->json([
                 'success' => true,
@@ -999,7 +1038,7 @@ class ImageryDataController extends Controller
 
                 if (!$deductedCredits) {
                     $currentCredits = $this->creditService->getRemainingCredits($user->id);
-                    $imagery->delete();
+                    $imagery->forceDelete();
 
                     return response()->json([
                         'success' => false,
@@ -1249,7 +1288,7 @@ class ImageryDataController extends Controller
 
                 if (!$deductedCredits) {
                     $currentCredits = $this->creditService->getRemainingCredits($user->id);
-                    $imagery->delete();
+                    $imagery->forceDelete();
                     if ($shouldDeleteFieldAreaOnFailure && $fieldArea) {
                         $fieldArea->delete();
                     }
@@ -1297,7 +1336,7 @@ class ImageryDataController extends Controller
             ]);
 
             if ($imagery) {
-                $imagery->delete();
+                $imagery->forceDelete();
             }
 
             if ($shouldDeleteFieldAreaOnFailure && $fieldArea) {
@@ -1378,16 +1417,6 @@ class ImageryDataController extends Controller
 
     private function resolveImageryAbsolutePath(?string $relativePath): ?string
     {
-        if (empty($relativePath)) {
-            return null;
-        }
-
-        $normalized = ltrim($relativePath, '/');
-
-        if (Str::startsWith($normalized, 'storage/')) {
-            $normalized = 'public/' . Str::after($normalized, 'storage/');
-        }
-
-        return storage_path('app/' . $normalized);
+        return ImageryCleanupService::resolveStoragePath($relativePath);
     }
 }

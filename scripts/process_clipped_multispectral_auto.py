@@ -279,7 +279,11 @@ if tile_paths:
 
     with rasterio.open(masked_tif, "w", **out_meta) as dst:
         dst.write(out_img)
+        # Sentinel Hub harmonizeValues=True uses DN = reflectance * 10000.
+        dst.scales = (0.0001,) * dst.count
+        dst.offsets = (0.0,) * dst.count
         dst.update_tags(
+            RADIOMETRY="SENTINEL_DN",
             SCENE_ID=chosen_id,
             ACQUISITION_TIME=chosen_time,
             PLATFORM=platform,

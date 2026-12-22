@@ -5,6 +5,7 @@ namespace App\Jobs;
 use Throwable;
 use App\Models\ImageryData;
 use App\Services\CreditService;
+use App\Services\CopernicusTokenService;
 use App\Services\GeoServerService;
 use App\Services\PythonService;
 use Illuminate\Bus\Queueable;
@@ -108,6 +109,14 @@ class ProcessSentinelSceneJob implements ShouldQueue
             }
 
             $downloadEnv = $pythonService->buildProcessEnvironment();
+            if (parse_url($this->downloadUrl, PHP_URL_SCHEME) === 'https' &&
+                parse_url($this->downloadUrl, PHP_URL_HOST) === 'download.dataspace.copernicus.eu') {
+                $downloadToken = CopernicusTokenService::getDownloadAccessToken();
+                if (!$downloadToken) {
+                    throw new \RuntimeException('Copernicus OData download authentication failed. Check the account credentials.');
+                }
+                $downloadEnv['COPERNICUS_DOWNLOAD_TOKEN'] = $downloadToken;
+            }
             $downloadTimeoutSeconds = 600;
             $downloadRetryCount = 2;
 
@@ -250,7 +259,9 @@ class ProcessSentinelSceneJob implements ShouldQueue
                 'output_path' => $outputPath,
             ]);
 
-            ProcessImageryJob::dispatch($imagery->id)->onQueue('processing');
+            ProcessImageryJob::dispatch($imagery->id, [
+                'required_credits' => $creditCost,
+            ])->onQueue('processing');
         } catch (Throwable $exception) {
             Log::error('ProcessSentinelSceneJob failed: ' . $exception->getMessage(), [
                 'imagery_id' => $this->imageryId,
