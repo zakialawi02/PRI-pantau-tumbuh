@@ -32,6 +32,7 @@ import joblib
 import numpy as np
 import rasterio
 from rasterio.windows import Window
+from sentinel_radiometry import imagery_calibration
 import tensorflow as tf
 from tensorflow.keras.models import load_model
 
@@ -123,6 +124,17 @@ def process_tiles() -> None:
     with rasterio.open(INPUT_PATH) as src:
         height, width = src.height, src.width
         print(f"Ukuran raster asli: {width} x {height}")
+        if src.count != 12:
+            raise ValueError(f"Model PRI membutuhkan 12 band, ditemukan {src.count}.")
+
+        source_type = os.environ.get("IMAGERY_SOURCE_TYPE", "")
+        calibration = imagery_calibration(src, source_type)
+        sentinel_dn = src.tags().get("RADIOMETRY") == "SENTINEL_DN" or source_type == "sentinel-2"
+        if calibration is not None:
+            scales, offsets = calibration
+            print(f"Konversi ke reflektansi: scales={scales}, offsets={offsets}")
+            scales = np.asarray(scales, dtype=np.float32)
+            offsets = np.asarray(offsets, dtype=np.float32)
 
         out_meta = src.meta.copy()
         out_meta.update(
@@ -133,11 +145,12 @@ def process_tiles() -> None:
                 "driver": "GTiff",
                 "dtype": "float32",
                 "count": 1,
+                "nodata": np.nan,
             }
         )
 
         with rasterio.open(OUTPUT_PATH, "w+", **out_meta) as dst:
-            total_tiles = (height // TILE_SIZE + 1) * (width // TILE_SIZE + 1)
+            total_tiles = ((height + TILE_SIZE - 1) // TILE_SIZE) * ((width + TILE_SIZE - 1) // TILE_SIZE)
             tile_idx = 0
 
             for row_off in range(0, height, TILE_SIZE):
@@ -152,29 +165,29 @@ def process_tiles() -> None:
                         f"\n[{tile_idx}/{total_tiles}] Window (x={col_off}, y={row_off}, w={win_width}, h={win_height})"
                     )
 
-                    bands = [src.read(b, window=window) for b in range(1, 13)]
-                    arr = np.stack(bands, axis=0)
+                    arr = src.read(window=window, masked=True, out_dtype="float32").filled(np.nan)
                     h, w = arr.shape[1:]
-                    del bands
-                    gc.collect()
-
                     input_img = arr.reshape(12, h * w).T
                     del arr
-                    gc.collect()
+                    valid = np.isfinite(input_img).all(axis=1)
+                    if calibration is not None:
+                        # DN=0 is reserved for no-data in original SAFE products.
+                        if sentinel_dn:
+                            valid &= (input_img != 0).all(axis=1)
+                        input_img *= scales
+                        input_img += offsets
 
-                    input_scaled = scaler.transform(input_img)
+                    pred = np.full(h * w, np.nan, dtype=np.float32)
+                    if valid.any():
+                        input_scaled = scaler.transform(input_img[valid])
+                        pred[valid] = model.predict(input_scaled, verbose=0, batch_size=PRED_BATCH_SIZE).reshape(-1)
+                        del input_scaled
                     del input_img
                     gc.collect()
-
-                    pred = model.predict(input_scaled, verbose=0, batch_size=PRED_BATCH_SIZE)
-                    pred = pred.reshape(h, w).astype("float32")
-                    del input_scaled
-                    gc.collect()
-
-                    dst.write(pred, 1, window=window)
+                    dst.write(pred.reshape(h, w), 1, window=window)
 
                     elapsed = time.time() - t0
-                    print(f"   Prediksi selesai untuk {h * w:,} piksel (durasi {elapsed:.2f} dtk)")
+                    print(f"   Prediksi selesai untuk {np.count_nonzero(valid):,} piksel (durasi {elapsed:.2f} dtk)")
 
                     del pred
                     gc.collect()

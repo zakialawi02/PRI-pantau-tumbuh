@@ -97,8 +97,10 @@ const esriMapGroup = new LayerGroup({
     visible: true,
 });
 
+const mapboxAccessToken = import.meta.env.VITE_MAPBOX_ACCESS_TOKEN || "";
 const mapboxBaseURL =
-    "https://api.mapbox.com/styles/v1/{id}/tiles/{z}/{x}/{y}?access_token=pk.eyJ1IjoiNjg2MzUzMyIsImEiOiJjbDh4NDExZW0wMXZsM3ZwODR1eDB0ajY0In0.6jHWxwN6YfLftuCFHaa1zw";
+    "https://api.mapbox.com/styles/v1/{id}/tiles/{z}/{x}/{y}?access_token=" +
+    encodeURIComponent(mapboxAccessToken);
 const mapboxStyleId = "mapbox/streets-v11";
 const mapboxSource = new XYZ({
     url: mapboxBaseURL.replace("{id}", mapboxStyleId),
@@ -965,7 +967,8 @@ function toggleGeoserverLayer(options = {}) {
 
     if (
         targetLayerName &&
-        entry.source.getParams().LAYERS !== targetLayerName
+        (entry.source.getParams().LAYERS !== targetLayerName ||
+            entry.source.getParams().STYLES !== (entry.options?.style || ""))
     ) {
         entry.source.updateParams({
             LAYERS: targetLayerName,

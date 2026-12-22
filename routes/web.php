@@ -57,6 +57,7 @@ Route::prefix('dashboard')->name('admin.')->group(function () {
         Route::get('/imagery/{imagery}/download-source', [ImageryDataController::class, 'downloadSource'])->name('imagery.download.source');
         Route::get('/imagery/{imagery}/download-result', [ImageryDataController::class, 'downloadResult'])->name('imagery.download.result');
         Route::post('/sentinel/process', [ImageryDataController::class, 'processSceneSentinel2'])->name('sentinel.process.scene');
+        Route::get('/sentinel/download/{product}', [MapController::class, 'downloadSentinelScene'])->whereUuid('product')->name('sentinel.download');
         Route::post('/sentinel/process-clip', [ImageryDataController::class, 'processClipSentinel2'])->name('sentinel.process.clip');
 
         // Credit Purchase

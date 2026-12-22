@@ -5,6 +5,7 @@ namespace App\Services;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Laravel\Telescope\Telescope;
 use Throwable;
 
 class CopernicusTokenService
@@ -27,7 +28,33 @@ class CopernicusTokenService
 
         $clientId = (string) config('services.copernicus.client_id');
         $clientSecret = (string) config('services.copernicus.client_secret');
-        $cacheKey = self::cacheKey($clientId);
+
+        return Telescope::withoutRecording(fn () => self::getToken(self::cacheKey($clientId), [
+            'grant_type' => 'client_credentials',
+            'client_id' => $clientId,
+            'client_secret' => $clientSecret,
+        ]));
+    }
+
+    public static function getDownloadAccessToken(): ?string
+    {
+        $username = trim((string) config('services.copernicus.username'));
+        $password = (string) config('services.copernicus.password');
+
+        if ($username === '' || $password === '') {
+            return null;
+        }
+
+        return Telescope::withoutRecording(fn () => self::getToken(self::cacheKey('odata:' . $username), [
+            'grant_type' => 'password',
+            'client_id' => 'cdse-public',
+            'username' => $username,
+            'password' => $password,
+        ]));
+    }
+
+    protected static function getToken(string $cacheKey, array $credentials): ?string
+    {
         $cached = Cache::get($cacheKey);
 
         if (is_array($cached)) {
@@ -39,7 +66,7 @@ class CopernicusTokenService
             }
         }
 
-        return self::requestNewToken($clientId, $clientSecret, $cacheKey);
+        return self::requestNewToken($credentials, $cacheKey);
     }
 
     protected static function cacheKey(string $clientId): string
@@ -47,18 +74,14 @@ class CopernicusTokenService
         return sprintf('%s.%s', self::CACHE_NAMESPACE, sha1($clientId));
     }
 
-    protected static function requestNewToken(string $clientId, string $clientSecret, string $cacheKey): ?string
+    protected static function requestNewToken(array $credentials, string $cacheKey): ?string
     {
         $endpoint = (string) config('services.copernicus.token_endpoint', 'https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token');
 
         try {
             $response = Http::asForm()
                 ->acceptJson()
-                ->post($endpoint, [
-                    'grant_type' => 'client_credentials',
-                    'client_id' => $clientId,
-                    'client_secret' => $clientSecret,
-                ]);
+                ->post($endpoint, $credentials);
         } catch (Throwable $exception) {
             Log::error('Failed to request Copernicus access token.', [
                 'message' => $exception->getMessage(),
@@ -70,7 +93,6 @@ class CopernicusTokenService
         if (!$response->successful()) {
             Log::warning('Copernicus access token request failed.', [
                 'status' => $response->status(),
-                'body' => $response->body(),
             ]);
 
             return null;

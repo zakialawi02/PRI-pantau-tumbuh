@@ -218,6 +218,11 @@
                                         <i class="ri-eye-line"></i>
                                     </button>
                                 </div>
+                                <div class="imagery-score-legend border-foreground/10 mt-2 hidden border-t px-2 pt-2">
+                                    <p class="text-foreground text-xs font-semibold">Model score</p>
+                                    <p class="text-foreground/60 mb-1 text-xs">Fixed scale for all imagery</p>
+                                    <ul class="imagery-score-entries space-y-1 text-xs" aria-label="Prediction color legend"></ul>
+                                </div>
                             </div>
                         </template>
                     </div>
@@ -242,7 +247,7 @@
             </section>
 
             <!-- ========== SENTINEL COLLECTION PANEL ========== -->
-            <section class="flex hidden h-full flex-col shadow-xl" id="sentinel-panel" data-sentinel-token="{{ $copernicusAccessToken ?? '' }}" data-sentinel-credentials="{{ $copernicusCredentialsConfigured ?? false ? 'true' : 'false' }}" data-sentinel-process-url="{{ auth()->check() ? route('admin.sentinel.process.scene') : '' }}" data-sentinel-clip-process-url="{{ auth()->check() ? route('admin.sentinel.process.clip') : '' }}" data-sentinel-processing-cost="{{ config('app-constants.imagery_processing_cost', 10) }}" data-sentinel-credit-rate="{{ config('app-constants.imagery_credit_cost_per_hectare') }}">
+            <section class="flex hidden h-full flex-col shadow-xl" id="sentinel-panel" data-sentinel-download-url="{{ route('admin.sentinel.download', ['product' => '__product__']) }}" data-sentinel-process-url="{{ auth()->check() ? route('admin.sentinel.process.scene') : '' }}" data-sentinel-clip-process-url="{{ auth()->check() ? route('admin.sentinel.process.clip') : '' }}" data-sentinel-processing-cost="{{ config('app-constants.imagery_processing_cost', 10) }}" data-sentinel-credit-rate="{{ config('app-constants.imagery_credit_cost_per_hectare') }}">
                 <div class="bg-background border-foreground/10 sticky top-0 z-20 flex items-center justify-between border-b p-2">
                     <h2 class="text-lg font-bold">🛰️ Sentinel-2 Collections</h2>
                     <button class="hover:bg-foreground/20 bg-foreground/10 rounded px-2 py-1 text-sm" onclick="closePanels()">✖</button>
@@ -1726,6 +1731,7 @@
                             id: `${item.id}:${variant}`,
                             url: layerInfo.wms_url,
                             layer: layerInfo.layer,
+                            style: layerInfo.style || '',
                             title: item?.original_name || item?.stored_name || `${item.id}-${variant}`,
                             opacity: variant === 'processed' ? 1 : 0.9,
                             bounds: layerInfo.bounds,
@@ -1740,6 +1746,12 @@
                             trigger.setAttribute('aria-pressed', String(isVisible));
                             trigger.classList.toggle('bg-primary/20', isVisible);
                             trigger.classList.toggle('text-primary', isVisible);
+                            if (variant === 'processed') {
+                                const legend = trigger.closest('.imagery-card')?.querySelector('.imagery-score-legend');
+                                if (legend) {
+                                    legend.classList.toggle('hidden', !isVisible || !layerInfo.legend?.length);
+                                }
+                            }
                         }
 
                         if (isVisible && typeof geoserverModule.zoomToLayer === 'function') {
@@ -1851,6 +1863,26 @@
                         const sourceBtn = card.querySelector('[data-view-variant="source"]');
 
                         const hasProcessedLayer = Boolean(item?.geoserver?.processed?.layer && item?.geoserver?.processed?.wms_url);
+                        const legendEntries = item?.geoserver?.processed?.legend || [];
+                        const legendList = card.querySelector('.imagery-score-entries');
+                        const valueFormatter = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 4 });
+                        legendEntries.forEach((entry, index) => {
+                            const row = document.createElement('li');
+                            row.className = 'flex items-center gap-2';
+                            const swatch = document.createElement('span');
+                            swatch.className = 'h-3 w-6 shrink-0 rounded-sm';
+                            swatch.style.backgroundColor = entry.color;
+                            swatch.setAttribute('aria-hidden', 'true');
+                            const label = document.createElement('span');
+                            label.className = 'text-foreground/70';
+                            label.textContent = entry.label;
+                            const value = document.createElement('span');
+                            value.className = 'ml-auto font-medium tabular-nums';
+                            const prefix = index === 0 ? '≤ ' : index === legendEntries.length - 1 ? '≥ ' : '';
+                            value.textContent = prefix + valueFormatter.format(entry.value);
+                            row.append(swatch, label, value);
+                            legendList?.append(row);
+                        });
                         if (processedBtn) {
                             if (hasProcessedLayer) {
                                 processedBtn.classList.remove('hidden');
@@ -2002,11 +2034,11 @@
                 window.AppMap = window.AppMap || {};
 
                 const config = {
-                    endpoint: 'https://catalogue.dataspace.copernicus.eu/resto/api/collections/Sentinel2/search.json',
+                    endpoint: 'https://stac.dataspace.copernicus.eu/v1/search',
                     defaultMaxRecords: 10,
                     filteredMaxRecords: 20,
                     defaultDateRangeDays: 30,
-                    token: (panel.dataset.sentinelToken || '').trim(),
+                    downloadUrl: panel.dataset.sentinelDownloadUrl,
                     processUrl: (panel.dataset.sentinelProcessUrl || '').trim(),
                     clipProcessUrl: (panel.dataset.sentinelClipProcessUrl || '').trim(),
                     processingCost: Number.parseFloat(panel.dataset.sentinelProcessingCost ?? '') || 0,
@@ -2565,35 +2597,6 @@
                 };
 
                 /**
-                 * Append the Copernicus access token to download URLs so the ZIP service authorises the request.
-                 */
-                const withAccessToken = (url) => {
-                    if (!url || !config.token) {
-                        return url;
-                    }
-
-                    try {
-                        const parsed = new URL(url, window.location.href);
-                        const params = parsed.searchParams;
-
-                        if (!params.has('token') && !params.has('access_token')) {
-                            params.set('token', config.token);
-                        }
-
-                        return parsed.toString();
-                    } catch (error) {
-                        // Fallback for environments that cannot parse the URL instance (e.g. malformed URLs).
-                        const hasQuery = url.includes('?');
-                        const hasTokenParam = /(?:\?|&)(token|access_token)=/i.test(url);
-                        if (hasTokenParam) {
-                            return url;
-                        }
-                        const separator = hasQuery ? '&' : '?';
-                        return `${url}${separator}token=${encodeURIComponent(config.token)}`;
-                    }
-                };
-
-                /**
                  * Mutate the status label shown above the collection list.
                  */
                 const setStatusFetching = (message, isLoading = false) => {
@@ -2843,12 +2846,14 @@
                 const resolveCloudCover = (feature) => {
                     const props = feature?.properties ?? {};
                     const candidates = [
+                        props['eo:cloud_cover'],
                         props['eo:cloudCover'],
                         props.cloudCover,
                         props.cloudcoverpercentage,
                         props.cloudCoverageAssessment,
                     ];
                     for (const candidate of candidates) {
+                        if (candidate === null || candidate === undefined || candidate === '') continue;
                         const value = Number(candidate);
                         if (Number.isFinite(value)) {
                             return value;
@@ -2861,6 +2866,11 @@
                  * Locate the best available download link for a feature.
                  */
                 const resolveDownloadUrl = (feature) => {
+                    const product = feature?.assets?.Product || feature?.assets?.product;
+                    if (typeof product?.href === 'string' && product.href.startsWith('https://')) {
+                        return product.href;
+                    }
+
                     const props = feature?.properties ?? {};
                     const linkSources = [];
 
@@ -2927,7 +2937,7 @@
                             return {
                                 url,
                                 layers,
-                                time: candidate?.time || candidate?.TIME || formatReadableDate(acquisitionDate),
+                                time: candidate?.time || candidate?.TIME || acquisitionDate,
                             };
                         }
                     }
@@ -2937,7 +2947,7 @@
                         return {
                             url: config.defaultWmsEndpoint,
                             layers: config.defaultWmsLayer,
-                            time: formatReadableDate(acquisitionDate),
+                            time: acquisitionDate,
                         };
                     }
 
@@ -2949,35 +2959,34 @@
                  */
                 const buildQueryParams = (maxRecords) => {
                     const params = new URLSearchParams();
-                    params.set('maxRecords', String(maxRecords));
-                    params.set('productType', (elements.productInput?.value || '').trim() || 'S2MSI2A');
+                    params.set('limit', String(maxRecords));
+                    params.set('collections', elements.productInput?.value === 'S2MSI1C' ? 'sentinel-2-l1c' : 'sentinel-2-l2a');
+                    params.set('sortby', '-properties.datetime');
 
-                    const cloudValue = Number(elements.cloudInput?.value ?? '');
-                    if (Number.isFinite(cloudValue)) {
+                    const cloudInput = (elements.cloudInput?.value || '').trim();
+                    const cloudValue = Number(cloudInput);
+                    if (cloudInput && Number.isFinite(cloudValue)) {
                         const bounded = Math.min(Math.max(cloudValue, 0), 100);
-                        const rounded = Math.round(bounded);
-                        // Dataspace expects range syntax with inclusive brackets, e.g. "[0,30]".
-                        // Supplying legacy dash-separated ranges triggers a 400 validation error.
-                        const rangeValue = `[0,${rounded}]`;
-                        // Only set the documented "cloudCover" parameter; the API rejects other
-                        // aliases (cloudCoverPercentage/cloudcoverpercentage) with a 400 error.
-                        params.set('cloudCover', rangeValue);
+                        params.set('filter', `eo:cloud_cover <= ${bounded}`);
                     }
 
                     const startValue = (elements.startInput?.value || '').trim();
                     const endValue = (elements.endInput?.value || '').trim();
-                    if (startValue) {
-                        params.set('startDate', `${startValue}T00:00:00Z`);
-                    }
-                    if (endValue) {
-                        params.set('completionDate', `${endValue}T23:59:59Z`);
+                    if (startValue || endValue) {
+                        const start = startValue ? `${startValue}T00:00:00Z` : '..';
+                        const end = endValue ? `${endValue}T23:59:59.999Z` : '..';
+                        params.set('datetime', `${start}/${end}`);
                     }
 
-                    const latValue = Number(elements.latInput?.value ?? '');
-                    const lonValue = Number(elements.lonInput?.value ?? '');
-                    if (Number.isFinite(latValue) && Number.isFinite(lonValue)) {
-                        params.set('lat', latValue.toFixed(6));
-                        params.set('lon', lonValue.toFixed(6));
+                    const latitude = (elements.latInput?.value || '').trim();
+                    const longitude = (elements.lonInput?.value || '').trim();
+                    const latValue = Number(latitude);
+                    const lonValue = Number(longitude);
+                    if (latitude && longitude && Number.isFinite(latValue) && Number.isFinite(lonValue)) {
+                        params.set('intersects', JSON.stringify({
+                            type: 'Point',
+                            coordinates: [lonValue, latValue],
+                        }));
                     }
 
                     return params;
@@ -2990,11 +2999,13 @@
                     if (!feature) return null;
 
                     const props = feature.properties || {};
-                    const title = shortenFilename(props?.title, 32) || props?.productIdentifier || feature?.id || 'Sentinel-2 Scene';
-                    const acquisitionDate = props.completionDate || props.startDate || props.endPosition || props.beginPosition || props.startTimeFromAscendingNode;
+                    const productId = props.productIdentifier || feature.id || props.id || null;
+                    const productName = props.title || productId || 'Sentinel-2 Scene';
+                    const title = shortenFilename(productName, 32);
+                    const acquisitionDate = props.datetime || props.start_datetime || props.end_datetime || props.completionDate || props.startDate || props.endPosition || props.beginPosition || props.startTimeFromAscendingNode || null;
                     const cloudCover = resolveCloudCover(feature);
-                    const mgrs = props.mgrsId || props.tileId || props.MGRS || props.utmc || null;
-                    const downloadUrl = withAccessToken(resolveDownloadUrl(feature));
+                    const mgrs = props['grid:code']?.replace(/^MGRS-/, '') || props.mgrsId || props.tileId || props.MGRS || props.utmc || null;
+                    const downloadUrl = resolveDownloadUrl(feature);
                     const thumbnailUrl = resolveThumbnailUrl(feature);
                     const wms = resolveWmsConfig(feature, acquisitionDate);
                     const geometry = feature.geometry || geometryFromBbox(feature.bbox || []);
@@ -3013,14 +3024,14 @@
                     return {
                         id: feature.id || props.id || null,
                         title,
-                        productId: props.productIdentifier || null,
-                        collection: props.collection || props.collectionName || null,
-                        datetime: formatReadableDate(acquisitionDate) ?? null,
+                        productId,
+                        collection: feature.collection || props.collection || props.collectionName || null,
+                        datetime: acquisitionDate,
                         details: details.join(' • '),
                         cloudCover,
                         mgrs,
                         downloadUrl,
-                        downloadName: sanitizeFileName(`${title}.zip`),
+                        downloadName: sanitizeFileName(`${productName}.zip`),
                         thumbnailUrl,
                         wms,
                         geometry,
@@ -3037,6 +3048,19 @@
                     acquisition_date: scene.datetime || null,
                     download_filename: scene.downloadName || sanitizeFileName(`${scene.title || 'Sentinel-2 Scene'}.zip`),
                 });
+
+                const configureDownloadLink = (link, scene) => {
+                    const product = scene.downloadUrl.match(/^https:\/\/download\.dataspace\.copernicus\.eu\/odata\/v1\/Products\(([a-f0-9-]{36})\)\/\$value$/i);
+                    if (product && config.downloadUrl) {
+                        const url = new URL(config.downloadUrl.replace('__product__', product[1]));
+                        url.searchParams.set('filename', scene.downloadName);
+                        link.href = url.toString();
+                        link.removeAttribute('download');
+                    } else {
+                        link.href = scene.downloadUrl;
+                        link.download = scene.downloadName;
+                    }
+                };
 
                 const handleProcessScene = (index, buttonEl) => {
                     const scene = state.scenes[index];
@@ -3178,8 +3202,7 @@
 
                     if (downloadBtn) {
                         if (scene.downloadUrl) {
-                            downloadBtn.href = scene.downloadUrl;
-                            downloadBtn.download = scene.downloadName;
+                            configureDownloadLink(downloadBtn, scene);
                             downloadBtn.title = `Download ${scene.title}`;
                             downloadBtn.setAttribute('aria-disabled', 'false');
                             downloadBtn.classList.remove('hidden');
@@ -3410,7 +3433,7 @@
                         }
                     }
 
-                    const wmsUrl = withAccessToken(scene.wms.url);
+                    const wmsUrl = scene.wms.url;
                     const tileGrid = extent ? createTileGridForExtent(extent, projection) : null;
                     const source = new ol.source.TileWMS({
                         url: wmsUrl,
@@ -3474,8 +3497,7 @@
 
                     if (scene.downloadUrl) {
                         if (elements.previewDownloadBtn) {
-                            elements.previewDownloadBtn.href = scene.downloadUrl;
-                            elements.previewDownloadBtn.download = scene.downloadName;
+                            configureDownloadLink(elements.previewDownloadBtn, scene);
                             elements.previewDownloadBtn.setAttribute('aria-disabled', 'false');
                             elements.previewDownloadBtn.classList.remove('hidden');
                         }
@@ -3575,10 +3597,6 @@
                     const headers = {
                         Accept: 'application/json'
                     };
-                    if (config.token) {
-                        headers.Authorization = `Bearer ${config.token}`;
-                    }
-
                     try {
                         const response = await fetch(requestUrl, {
                             headers,
@@ -3594,8 +3612,8 @@
                             .map(transformFeature)
                             .filter(Boolean)
                             .sort((a, b) => {
-                                const aTime = a.acquisitionDate?.getTime() || 0;
-                                const bTime = b.acquisitionDate?.getTime() || 0;
+                                const aTime = Date.parse(a.datetime) || 0;
+                                const bTime = Date.parse(b.datetime) || 0;
                                 return bTime - aTime;
                             });
 
@@ -3706,7 +3724,6 @@
                 });
 
                 const helpers = {
-                    withAccessToken,
                     sanitizeFileName,
                     resolveDownloadUrl,
                 };

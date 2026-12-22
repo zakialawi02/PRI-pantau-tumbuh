@@ -8,6 +8,7 @@ import os
 import sys
 import time
 from typing import Any, Dict
+from urllib.parse import urlparse
 
 import requests
 
@@ -66,6 +67,10 @@ def _stream_download(
     while True:
         resume_bytes = os.path.getsize(temp_path) if os.path.exists(temp_path) else 0
         headers = {"Range": f"bytes={resume_bytes}-"} if resume_bytes else {}
+        parsed_url = urlparse(url)
+        token = os.getenv("COPERNICUS_DOWNLOAD_TOKEN")
+        if token and parsed_url.scheme == "https" and parsed_url.hostname == "download.dataspace.copernicus.eu":
+            headers["Authorization"] = f"Bearer {token}"
         mode = "ab" if resume_bytes else "wb"
 
         with requests.get(url, stream=True, timeout=timeout, headers=headers) as response:
